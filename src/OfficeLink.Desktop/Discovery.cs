@@ -19,8 +19,8 @@ internal sealed class Discovery : IDisposable
         own = Protocol.ReadMember(p.Membership!).Id;
         socket = new UdpClient(new IPEndPoint(IPAddress.Any, 42076));
         socket.EnableBroadcast = true;
-        _ = SendLoop(cts.Token);
-        _ = ReceiveLoop(cts.Token);
+        _ = Task.Run(() => SendLoop(cts.Token));
+        _ = Task.Run(() => ReceiveLoop(cts.Token));
     }
     private async Task SendLoop(CancellationToken ct)
     {
@@ -49,7 +49,7 @@ internal sealed class Discovery : IDisposable
             catch (SocketException) { if (!ct.IsCancellationRequested) Error = "Network receive failed."; break; }
             try
             {
-                var peer = Protocol.Receive(profile, packet.Buffer, DateTimeOffset.UtcNow);
+                var peer = Protocol.Receive(profile, packet.Buffer, DateTimeOffset.UtcNow) with { Address = packet.RemoteEndPoint.Address.ToString() };
                 if (peer.Id != own)
                     peers.AddOrUpdate(peer.Id, peer, (_, old) => old.Seen >= peer.Seen ? old : peer);
             }
@@ -65,6 +65,6 @@ internal sealed class Discovery : IDisposable
     {
         cts.Cancel();
         socket.Dispose();
-        cts.Dispose();
+        // The loops observe cancellation; do not dispose their token source mid-await.
     }
 }

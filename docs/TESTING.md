@@ -9,3 +9,14 @@ Manual Windows tests:
 - Restart the app; verify local unlock requires the correct passphrase. Check incorrect approval and access on an untrusted network.
 - Test private firewall, guest isolation, clock drift, disconnected network, and invalid UDP traffic.
 - No sensitive data during preview tests. Files and messaging are not implemented.
+
+## v0.2
+Automated protocol runner includes real TCP/TLS loopback, wrong-root/recipient rejection, message deduplication, durable ACK, seen receipt, per-recipient group fanout, encrypted history reopen and offline outbox persistence. Compile success and loopback do not prove physical LAN operation.
+
+Manual Windows two-/three-PC:
+- Both approved members can send private messages; a Wi-Fi guest cannot authenticate. Block TCP 42077, then restore it and verify retries without duplicates.
+- Close the recipient and queue a message, restart the sender, then reconnect recipient. Verify Queued → Delivered → Seen. Seen only emitted when the appropriate conversation is active.
+- Create group on a third approved PC; check independent delivery and seen states while one recipient is offline.
+- Test Windows lock, fast user switching, disconnect and idle for five minutes; verify app relocks and peer goes offline.
+- Test alert sound, taskbar flashing and unread count when another window is active. Test restart/readability and disk failure on non-sensitive disposable profiles. Verify invalid passphrase cannot open history.
+- Confirm no file transfers, short code enrollment or shared directories are claimed in this preview.

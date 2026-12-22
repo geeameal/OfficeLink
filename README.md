@@ -1,29 +1,21 @@
-# OfficeLink
+# OfficeLink v0.2 — Messenger development preview
 
 Serverless, local-first office communication and intelligent file sharing.
 
-**Development preview — not for production or sensitive office data.** The initial milestone demonstrates local office creation, manually approved device enrollment, a password-locked local identity and authenticated LAN presence. Messaging, file transfers, revocation, shared directories and installer UX are not yet implemented.
+**Do not deploy this preview with sensitive data.** v0.2 adds private and fixed-roster group messages, independently authenticated TLS sessions, encrypted persistent conversation history and an offline outbox, recipient-specific delivery/read receipts, online/last-seen directory, unread counters and alert sound/taskbar flash, and basic Windows session/idle locking. The short-code enrollment UX, file offers, shared directories, revocation and production-grade identity management remain planned.
+
+## Quick start on Windows
+
+1. Download the preview artifact from [GitHub Actions](https://github.com/geeameal/OfficeLink/actions), unzip it and start OfficeLink.exe (unsigned development executable). Alternatively install the .NET 10 SDK and run `dotnet run --project src/OfficeLink.Desktop`.
+2. On a first machine select Create office. On a colleague's machine select Join office, generate a request and exchange the request and private approval with the administrator in person. Compare the full office fingerprint before accepting an approval. Keep approval material private.
+3. Connect both unlocked PCs to the same trusted local IPv4 network. If Windows asks, allow OfficeLink on the trusted private network only. UDP 42076 discovers approved colleagues; TCP 42077 connects to them directly with mutual TLS. Guest devices cannot authenticate without a signed device membership.
+4. Select a colleague, write a message and select Send. Select New group to start a fixed-roster conversation with 2–31 colleagues. Messages remain queued until each intended device returns a successful durable acknowledgement. Open a conversation to generate seen receipts while the app is active.
+5. Lock the app when leaving; the preview also locks on Windows session lock/disconnect or after five minutes of Windows input inactivity. Keep the app unlocked only while actively using it. Offline delivery requires both peers reachable and unlocked.
+
+Existing v0.1 enrollment profiles remain compatible; all peers need v0.2 for chat. No centralized server/account required. One profile per Windows account; shared-PC multi-profile and Windows Hello are future work.
 
 ## Architecture
 
-- No always-on server is required for enrolled peers to discover one another.
-- Enrollment is supervised by an office administrator, whose signing key remains on their own device.
-- Each enrollment binds a member name to an individual device signing key. Discovery packets are encrypted using an office-wide discovery key and signed by the member.
-- The discovery proof-of-concept broadcasts only encrypted presence on UDP port 42076. It does not listen for files or expose directories.
-- A local passphrase protects the serialized identity. This preview uses a 12+ character passphrase instead of a short PIN; Windows Hello, OS-session locking and multi-user profiles are planned.
-
-## Run the development preview (Windows)
-
-1. Install the .NET 10 SDK.
-2. Run `dotnet run --project src/OfficeLink.Desktop`.
-3. Create an office on the first PC. On another PC, create an enrollment request, copy it to the administrator, have the administrator confirm the member's real identity and approve it, and paste the approval back into the second PC. Transfer approvals privately and compare the displayed root fingerprint with the administrator in person.
-4. Both PCs should be on the same IPv4 broadcast domain, with OfficeLink unlocked. If Windows requests firewall access, allow it on the trusted private office network only.
-5. Lock the app to stop discovery. The peer list shows live announcements; offline users age out.
-
-GitHub Actions builds a self-contained Windows x64 development executable. See the Actions tab for build status and artifacts.
-
-## Roadmap
-
-See [product requirements](docs/PRODUCT.md), [security boundaries](docs/SECURITY.md), and [manual test plan](docs/TESTING.md).
+Encrypted and office-certified UDP presence, direct mutually authenticated TLS over TCP, local encrypted history and outbox with atomic replacement. See [requirements](docs/PRODUCT.md), [security boundaries](docs/SECURITY.md) and [test plan](docs/TESTING.md).
 
 License: Mozilla Public License 2.0. Source: https://github.com/geeameal/OfficeLink.

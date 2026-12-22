@@ -12,7 +12,7 @@ public record Approval(string OfficeName, byte[] RootPublic, byte[] DiscoveryKey
 public record Profile(string Name, byte[] PrivateKey, Approval? Membership, byte[]? RootPrivate);
 public record Presence(Certificate Certificate, long Sent, Guid Nonce);
 public record SignedPresence(byte[] Body, byte[] Signature);
-public record Peer(Guid Id, string Name, DateTimeOffset Seen);
+public record Peer(Guid Id, string Name, DateTimeOffset Seen, string? Address = null);
 public static class Protocol
 {
     public static byte[] Encode<T>(T data) => JsonSerializer.SerializeToUtf8Bytes(data);
@@ -77,7 +77,7 @@ public static class Protocol
         return admin.Membership with { Certificate = Issue(ReadMember(admin.Membership).Office, req, admin.RootPrivate) };
     }
     public static Member ReadMember(Approval a) => ValidateCertificate(a.Certificate, a.RootPublic, DateTimeOffset.UtcNow);
-    private static Member ValidateCertificate(Certificate cert, byte[] root, DateTimeOffset now)
+    public static Member ValidateCertificate(Certificate cert, byte[] root, DateTimeOffset now)
     {
         if (!Verify(root, cert.Body, cert.Signature)) throw new CryptographicException("Invalid office signature");
         var member = Decode<Member>(cert.Body);

@@ -4,6 +4,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
 using OfficeLink.Core;
 
 namespace OfficeLink.Desktop;
@@ -20,14 +22,45 @@ internal sealed class OfficeWindow : Window
     Discovery? discovery;
     DispatcherTimer? timer;
     TextBlock? status;
-    ListBox? list;
+    ListBox? conversations;
+    ListBox? timeline;
+    TextBox? composer;
+    TextBlock? chatTitle;
+    Messenger? messenger;
+    ChatStore? chatStore;
+    Guid[]? activeMembers;
+    string listSignature="", timelineSignature="";
+    int generation;
+    Window? groupDialog;
+    readonly DispatcherTimer lockTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInput { public uint Size; public uint Time; }
+    [DllImport("user32.dll")] private static extern bool GetLastInputInfo(ref LastInput input);
+    [DllImport("user32.dll")] private static extern bool FlashWindow(nint hwnd, bool invert);
+    private bool IsIdle()
+    {
+        var input=new LastInput { Size=(uint)Marshal.SizeOf<LastInput>() };
+        return GetLastInputInfo(ref input) && unchecked((uint)Environment.TickCount-input.Time)>=300000;
+    }
+    private void SessionChanged(object sender, SessionSwitchEventArgs e)
+    {
+        if(e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionLogoff or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
+            Dispatcher.BeginInvoke(new Action(()=>{ if(profile!=null) RenderStart(); }));
+    }
+    private record Conv(Guid[] Members,string Key,string Label,int Unread)
+    {
+        public override string ToString()=>Label+(Unread>0 ? "   • "+Unread : "");
+    }
     public OfficeWindow()
     {
-        Title = "OfficeLink · Development preview";
-        Width = 850; Height = 730; MinWidth = 620; MinHeight = 570;
+        Title = "OfficeLink v0.2 · Messenger preview";
+        Width = 1060; Height = 780; MinWidth = 760; MinHeight = 610;
         Background = new SolidColorBrush(Color.FromRgb(241, 245, 247));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Closed += (_, _) => StopDiscovery();
+        Closed += (_, _) => { lockTimer.Stop(); SystemEvents.SessionSwitch -= SessionChanged; StopDiscovery(); };
+        SystemEvents.SessionSwitch += SessionChanged;
+        lockTimer.Tick += (_,_)=> { if(profile!=null && IsIdle()) RenderStart(); };
+        lockTimer.Start();
         RenderStart();
     }
     void Page(string heading, string detail)
@@ -125,32 +158,181 @@ internal sealed class OfficeWindow : Window
     void Home()
     {
         StopDiscovery();
-        if (profile?.Membership == null) { Pending(); return; }
-        var a = profile.Membership;
-        Page(a.OfficeName, "Signed LAN discovery · " + profile.Name);
-        status = new TextBlock { Foreground = mute, TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0,4,0,12), FontSize = 14 };
+        if(profile?.Membership==null){ Pending(); return; }
+        var a=profile.Membership;
+        Page(a.OfficeName, "Office messenger · "+profile.Name);
+        status=new TextBlock { Foreground=mute, FontSize=13, TextWrapping=TextWrapping.Wrap, Margin=new Thickness(0,0,0,8) };
         content.Children.Add(status);
-        content.Children.Add(new TextBlock { Text = "Online colleagues", FontWeight = FontWeights.SemiBold, FontSize = 18, Foreground = ink });
-        list = new ListBox { MinHeight = 110, MaxHeight = 190, Margin = new Thickness(0,8,0,12), BorderBrush = Brushes.LightGray };
-        content.Children.Add(list);
-        Note("Office root fingerprint (compare in person when approving a device): " + Protocol.Fingerprint(a));
-        Button("Copy office fingerprint", () => Clipboard.SetText(Protocol.Fingerprint(a)), false);
-        if (profile.RootPrivate != null) Button("Approve a membership request", ApproveScreen);
-        Button("Lock", RenderStart, false);
-        try { discovery = new Discovery(profile); }
-        catch (Exception e) { status.Text = "Could not start discovery: " + e.Message; return; }
-        timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        timer.Tick += (_, _) => RefreshPeers();
-        timer.Start(); RefreshPeers();
+        var toolbar=new WrapPanel { Margin=new Thickness(0,0,0,12) };
+        void Tool(string label,Action action)
+        {
+            var b=new Button { Content=label,Padding=new Thickness(12,7,12,7),Margin=new Thickness(0,0,8,0),Foreground=ink,Background=Brushes.White };
+            b.Click+=(_,_)=>{try{action();}catch(Exception e){MessageBox.Show(this,e.Message,"OfficeLink");}};
+            toolbar.Children.Add(b);
+        }
+        Tool("New group",NewGroup);
+        Tool("Office fingerprint",()=>MessageBox.Show(this,Protocol.Fingerprint(a),"Verify office fingerprint"));
+        if(profile.RootPrivate!=null) Tool("Approve member",ApproveScreen);
+        Tool("Lock",RenderStart);
+        content.Children.Add(toolbar);
+        var layout=new Grid();
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(260) });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width=new GridLength(1,GridUnitType.Star) });
+        var side=new StackPanel { Margin=new Thickness(0,0,14,0) };
+        side.Children.Add(new TextBlock { Text="Conversations", FontSize=16, FontWeight=FontWeights.SemiBold, Foreground=ink,Margin=new Thickness(0,0,0,8) });
+        conversations=new ListBox { Height=450,BorderBrush=Brushes.LightGray,HorizontalContentAlignment=HorizontalAlignment.Stretch };
+        conversations.SelectionChanged+=(_,_)=>
+        {
+            if(conversations.SelectedItem is Conv c) { activeMembers=c.Members; timelineSignature=""; Refresh(); }
+        };
+        side.Children.Add(conversations); layout.Children.Add(side);
+        var chat=new Grid();
+        chat.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+        chat.RowDefinitions.Add(new RowDefinition { Height=new GridLength(350) });
+        chat.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
+        Grid.SetColumn(chat,1);layout.Children.Add(chat);
+        chatTitle=new TextBlock { Text="Select a colleague to start chatting",FontWeight=FontWeights.SemiBold,FontSize=17,Foreground=ink,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8) };
+        chat.Children.Add(chatTitle);
+        timeline=new ListBox { Background=new SolidColorBrush(Color.FromRgb(241,245,247)),BorderThickness=new Thickness(0),HorizontalContentAlignment=HorizontalAlignment.Stretch };
+        ScrollViewer.SetHorizontalScrollBarVisibility(timeline,ScrollBarVisibility.Disabled);
+        Grid.SetRow(timeline,1);chat.Children.Add(timeline);
+        var sendBar=new DockPanel { Margin=new Thickness(0,10,0,0) };
+        var send=new Button { Content="Send", MinWidth=75,Padding=new Thickness(14,10,14,10),Background=blue,Foreground=Brushes.White };
+        send.Click+=(_,_)=>{try{SendMessage();}catch(Exception e){MessageBox.Show(this,e.Message,"OfficeLink");}};
+        DockPanel.SetDock(send,Dock.Right); sendBar.Children.Add(send);
+        composer=new TextBox { MaxLength=4000,MinHeight=56,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(10),Margin=new Thickness(0,0,8,0) };
+        composer.ToolTip="Write a message. Ctrl+Enter to send.";
+        composer.PreviewKeyDown+=(_,e)=>{ if(e.Key==System.Windows.Input.Key.Enter && System.Windows.Input.Keyboard.Modifiers.HasFlag(System.Windows.Input.ModifierKeys.Control))
+            { e.Handled=true;try{SendMessage();}catch(Exception ex){MessageBox.Show(this,ex.Message,"OfficeLink");} } };
+        sendBar.Children.Add(composer);Grid.SetRow(sendBar,2);chat.Children.Add(sendBar);
+        content.Children.Add(layout);
+        Note("Private messages use verified TLS. Offline messages wait on this computer until the recipient reconnects. Fixed-roster groups send an individual copy to each member.");
+        try
+        {
+            var owner=Protocol.ReadMember(a).Id;
+            chatStore=new ChatStore(Path.Combine(Path.GetDirectoryName(path)!,"chat-"+owner.ToString("N")+".olprofile"),owner,password!);
+            discovery=new Discovery(profile);
+            var session=generation;
+            messenger=new Messenger(profile,chatStore,discovery.Snapshot,(member,frame)=>
+                Dispatcher.BeginInvoke(new Action(()=>
+                {
+                    if(session!=generation || chatStore==null) return;
+                    if(!IsActive || activeMembers==null || ChatProtocol.Conversation(activeMembers)!=ChatProtocol.Conversation(frame.Message!.Members))
+                    {
+                        try { System.Media.SystemSounds.Asterisk.Play(); FlashWindow(new System.Windows.Interop.WindowInteropHelper(this).Handle,true); } catch { }
+                    }
+                    Refresh();
+                })));
+        }
+        catch(Exception e)
+        {
+            StopDiscovery(); status.Text="Could not start messaging: "+e.Message; return;
+        }
+        timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(1) };
+        timer.Tick+=(_,_)=>Refresh();
+        timer.Start();Refresh();
     }
-    void RefreshPeers()
+    void SendMessage()
     {
-        if (discovery == null || list == null || status == null) return;
-        var peers = discovery.Snapshot();
-        status.Text = discovery.Error ?? (peers.Count + " verified peer(s) online · IPv4 UDP 42076");
-        list.ItemsSource = peers.Count == 0 ? new[] { "Waiting for approved colleagues on this LAN…" }
-            : peers.Select(p => p.Name + "   ·   Online   ·   " + p.Id.ToString("N")[..8]).ToArray();
+        if(activeMembers==null || chatStore==null || composer==null) throw new InvalidOperationException("Choose a colleague or group first.");
+        chatStore.Queue(activeMembers,composer.Text);
+        composer.Clear();timelineSignature="";Refresh();
+    }
+    string ContactName(ChatState s, Guid id) => id==s.Owner ? (profile?.Name ?? "You") :
+        s.Contacts.FirstOrDefault(c=>c.Id==id)?.Name ?? ("Member "+id.ToString("N")[..8]);
+    string ConvName(ChatState s, Guid[] ids) => ids.Length==2 ?
+        ContactName(s,ids.Single(i=>i!=s.Owner)) : string.Join(", ",ids.Where(i=>i!=s.Owner).Select(i=>ContactName(s,i)));
+    void NewGroup()
+    {
+        if(chatStore==null) throw new InvalidOperationException("Messenger unavailable.");
+        var s=chatStore.Snapshot();
+        var dialog=new Window { Title="New group",Owner=this,Width=470,Height=490,WindowStartupLocation=WindowStartupLocation.CenterOwner };
+        groupDialog=dialog;
+        var pane=new DockPanel { Margin=new Thickness(18) };
+        var label=new TextBlock { Text="Select at least two colleagues. Membership is fixed for this conversation.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10) };
+        DockPanel.SetDock(label,Dock.Top);pane.Children.Add(label);
+        var select=new ListBox { SelectionMode=SelectionMode.Multiple,ItemsSource=s.Contacts.OrderBy(x=>x.Name),DisplayMemberPath="Name" };
+        var button=new Button { Content="Start group",Height=40,Margin=new Thickness(0,10,0,0),Background=blue,Foreground=Brushes.White };
+        button.Click+=(_,_)=>{
+            if(select.SelectedItems.Count<2 || select.SelectedItems.Count>31){MessageBox.Show(dialog,"Select 2–31 colleagues.");return;}
+            activeMembers=ChatProtocol.Roster(select.SelectedItems.Cast<Contact>().Select(c=>c.Id).Append(s.Owner));dialog.DialogResult=true;
+        };
+        DockPanel.SetDock(button,Dock.Bottom);pane.Children.Add(button);pane.Children.Add(select);dialog.Content=pane;
+        if(dialog.ShowDialog()==true && chatStore!=null){listSignature="";timelineSignature="";Refresh();}
+        groupDialog=null;
+    }
+    void Refresh()
+    {
+        if(chatStore==null || discovery==null || status==null || conversations==null || timeline==null || chatTitle==null) return;
+        try
+        {
+            var peers=discovery.Snapshot();
+            chatStore.Observe(peers);
+            var s=chatStore.Snapshot();
+            if(activeMembers!=null && IsActive && WindowState!=WindowState.Minimized)
+            {
+                chatStore.MarkRead(ChatProtocol.Conversation(activeMembers));
+                s=chatStore.Snapshot();
+            }
+            status.Text=peers.Count+" online   ·   "+s.Outbox.Count+" queued   ·   "+(messenger?.Error??discovery.Error??"LAN connected");
+            var online=peers.Select(p=>p.Id).ToHashSet();
+            var rosters=s.Contacts.Select(c=>ChatProtocol.Roster([s.Owner,c.Id])).Concat(s.Messages.Select(m=>m.Members)).ToList();
+            if(activeMembers!=null) rosters.Add(activeMembers);
+            var choices=rosters.GroupBy(ChatProtocol.Conversation).Select(g=>
+            {
+                var members=g.First();
+                var name=ConvName(s,members);
+                if(members.Length==2)
+                {
+                    var id=members.Single(i=>i!=s.Owner);
+                    var contact=s.Contacts.FirstOrDefault(c=>c.Id==id);
+                    name += online.Contains(id) ? "  · Online" : contact!=null && contact.LastSeen>0 ? "  · Last seen "+DateTimeOffset.FromUnixTimeSeconds(contact.LastSeen).ToLocalTime().ToString("MMM d HH:mm") : "  · Unknown";
+                }
+                else name="Group ("+members.Length+") · "+name;
+                return new Conv(members,g.Key,name,s.Messages.Count(m=>m.Sender!=s.Owner && ChatProtocol.Conversation(m.Members)==g.Key && !s.Read.Contains(m.Id)));
+            }).OrderByDescending(c=>c.Unread).ThenBy(c=>c.Label).ToArray();
+            var signature=string.Join("|",choices.Select(c=>c.Key+c.Label+c.Unread));
+            if(signature!=listSignature)
+            {
+                listSignature=signature;
+                var active=activeMembers==null ? null : ChatProtocol.Conversation(activeMembers);
+                conversations.ItemsSource=choices;
+                if(active!=null) conversations.SelectedItem=choices.FirstOrDefault(c=>c.Key==active);
+            }
+            if(activeMembers==null){chatTitle.Text="Select a colleague to start chatting";timeline.Items.Clear();return;}
+            var key=ChatProtocol.Conversation(activeMembers);
+            chatTitle.Text=ConvName(s,activeMembers);
+            var msgs=s.Messages.Where(m=>ChatProtocol.Conversation(m.Members)==key).OrderBy(m=>m.Sent).ThenBy(m=>m.Id).ToArray();
+            string State(ChatMessage m)
+            {
+                if(m.Sender!=s.Owner)return "";
+                var r=s.Receipts.Where(x=>x.MessageId==m.Id).ToArray();
+                if(r.Length==0)return "Queued";
+                var seen=r.Count(x=>x.Seen!=null);var delivered=r.Count(x=>x.Delivered!=null);
+                return seen==r.Length?"Seen":delivered==r.Length?(seen>0?"Seen "+seen+"/"+r.Length:"Delivered"):
+                    delivered>0?"Delivered "+delivered+"/"+r.Length:"Queued";
+            }
+            var msig=key+"|"+string.Join("|",msgs.Select(m=>m.Id+State(m)));
+            if(msig!=timelineSignature)
+            {
+                timelineSignature=msig;timeline.Items.Clear();
+                foreach(var m in msgs)
+                {
+                    var mine=m.Sender==s.Owner;
+                    var bubble=new Border { Background=mine?blue:Brushes.White,CornerRadius=new CornerRadius(9),Padding=new Thickness(12),
+                        Margin=new Thickness(mine?45:4,4,mine?4:45,4),HorizontalAlignment=mine?HorizontalAlignment.Right:HorizontalAlignment.Left,MaxWidth=460 };
+                    var stack=new StackPanel();
+                    stack.Children.Add(new TextBlock {Text=mine?"You":ContactName(s,m.Sender),Foreground=mine?Brushes.White:ink,FontWeight=FontWeights.SemiBold,FontSize=12});
+                    stack.Children.Add(new TextBlock {Text=m.Text,TextWrapping=TextWrapping.Wrap,Foreground=mine?Brushes.White:ink,FontSize=14,Margin=new Thickness(0,4,0,4)});
+                    stack.Children.Add(new TextBlock {Text=DateTimeOffset.FromUnixTimeSeconds(m.Sent).ToLocalTime().ToString("MMM d, h:mm tt")+"   "+State(m),Foreground=mine?Brushes.White:mute,FontSize=11});
+                    bubble.Child=stack;timeline.Items.Add(bubble);
+                }
+                if(timeline.Items.Count>0)timeline.ScrollIntoView(timeline.Items[timeline.Items.Count-1]);
+            }
+            var unread=s.Messages.Count(m=>m.Sender!=s.Owner && !s.Read.Contains(m.Id));
+            Title=unread==0?"OfficeLink v0.2 · Messenger preview":"("+unread+") OfficeLink v0.2";
+        }
+        catch(Exception e){status.Text="Local messenger issue: "+e.Message;}
     }
     void Pending()
     {
@@ -185,7 +367,13 @@ internal sealed class OfficeWindow : Window
     }
     void StopDiscovery()
     {
-        timer?.Stop(); timer = null;
-        discovery?.Dispose(); discovery = null;
+        generation++;
+        if(groupDialog!=null && groupDialog.IsVisible)groupDialog.Close();
+        timer?.Stop();timer=null;
+        messenger?.Dispose();messenger=null;
+        discovery?.Dispose();discovery=null;
+        chatStore?.Dispose();chatStore=null;
+        activeMembers=null;listSignature="";timelineSignature="";conversations=null;timeline=null;composer=null;chatTitle=null;
+        Title="OfficeLink v0.2 · Messenger preview";
     }
 }

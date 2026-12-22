@@ -24,3 +24,6 @@ A lightweight Windows office network, without a dedicated server, mandatory clou
 
 ## Constraints
 Offline delivery cannot progress until both relevant peers are reachable, unless a future authorized relay stores data. Guest isolation/VLANs can block discovery. Logs are not a centralized immutable audit ledger. Real office deployment requires security review and user acceptance tests.
+
+## v0.2 implementation note
+Native messenger, fixed-roster group fanout, local encrypted history/outbox, per-recipient acknowledgements/read state and basic session locking implemented for development preview. Uses encrypted JSON snapshots with a preview size cap; planned SQLite, signed audit receipts, enrollment codes and security hardening are separate milestones.
