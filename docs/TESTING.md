@@ -20,3 +20,7 @@ Manual Windows two-/three-PC:
 - Test Windows lock, fast user switching, disconnect and idle for five minutes; verify app relocks and peer goes offline.
 - Test alert sound, taskbar flashing and unread count when another window is active. Test restart/readability and disk failure on non-sensitive disposable profiles. Verify invalid passphrase cannot open history.
 - Confirm no file transfers, short code enrollment or shared directories are claimed in this preview.
+
+## v0.3
+Automated: authenticated TLS metadata/control, recipient identity rejection, duplicate control, 24-hour view deadline, no-overwrite destination, multi-segment resume, final hash verification, completion receipt, partial-only cleanup, original/completed file preservation, group recipient-specific offers, decline/unseen expiry, encrypted audit reopen.
+Physical-PC acceptance tests: send tiny/empty/2 GB files to private/group recipients; verify no sender duplicate, no payload before accept, progress and interruption/resumption after Wi-Fi loss or restart, checksum mismatch after original changes, accept/decline/expiry separately, cancel mid-transfer and ensure only owned partial disappears, insufficient disk space, close/lock, guest with no member certificate, wrong recipient, audit CSV, and previous v0.2 messenger behavior. Use non-sensitive files; configured deadline is 24 hours after opening and 7 days if unseen. Test actual clocks, slow links and firewall.

@@ -1,21 +1,20 @@
-# OfficeLink v0.2 — Messenger development preview
+# OfficeLink v0.3 — Intelligent file sharing preview
 
-Serverless, local-first office communication and intelligent file sharing.
+Local-first office messenger and recipient-controlled file transfers, without a dedicated server.
 
-**Do not deploy this preview with sensitive data.** v0.2 adds private and fixed-roster group messages, independently authenticated TLS sessions, encrypted persistent conversation history and an offline outbox, recipient-specific delivery/read receipts, online/last-seen directory, unread counters and alert sound/taskbar flash, and basic Windows session/idle locking. The short-code enrollment UX, file offers, shared directories, revocation and production-grade identity management remain planned.
+**Development preview — do not use for sensitive data.** v0.3 adds file offers, recipient-specific group offers, accept/decline, 24-hour download deadlines after opening an offer, 7-day unseen expiry, resumable authenticated transfers, automatic cleanup of application-owned incomplete files, and an encrypted persistent transfer log with CSV export. v0.2 private/group messaging, offline outbox and seen receipts remain available.
 
-## Quick start on Windows
+## Quick start (Windows)
 
-1. Download the preview artifact from [GitHub Actions](https://github.com/geeameal/OfficeLink/actions), unzip it and start OfficeLink.exe (unsigned development executable). Alternatively install the .NET 10 SDK and run `dotnet run --project src/OfficeLink.Desktop`.
-2. On a first machine select Create office. On a colleague's machine select Join office, generate a request and exchange the request and private approval with the administrator in person. Compare the full office fingerprint before accepting an approval. Keep approval material private.
-3. Connect both unlocked PCs to the same trusted local IPv4 network. If Windows asks, allow OfficeLink on the trusted private network only. UDP 42076 discovers approved colleagues; TCP 42077 connects to them directly with mutual TLS. Guest devices cannot authenticate without a signed device membership.
-4. Select a colleague, write a message and select Send. Select New group to start a fixed-roster conversation with 2–31 colleagues. Messages remain queued until each intended device returns a successful durable acknowledgement. Open a conversation to generate seen receipts while the app is active.
-5. Lock the app when leaving; the preview also locks on Windows session lock/disconnect or after five minutes of Windows input inactivity. Keep the app unlocked only while actively using it. Offline delivery requires both peers reachable and unlocked.
+1. From [GitHub Actions](https://github.com/geeameal/OfficeLink/actions), download the latest Windows preview artifact, unzip and run OfficeLink.exe. This is an unsigned standalone preview, not a signed installer. Or use .NET 10 SDK: `dotnet run --project src/OfficeLink.Desktop`.
+2. Create the office and enroll approved colleagues with the existing in-person request/approval token flow; compare the administrator root fingerprint. All participants need v0.3 for file transfer. Prior profiles and messaging history remain compatible.
+3. On a trusted private IPv4 LAN, allow OfficeLink as required by your office firewall: UDP 42076 presence, TCP 42077 messaging, TCP 42078 files. Both peers must be reachable and unlocked.
+4. Select a colleague or fixed-roster group. Use Attach files or drag files onto the conversation. The original remains in place; only metadata and SHA-256 are queued, not a duplicate file.
+5. Open File transfers. Selecting a new offer starts its 24-hour deadline. Accept and select a **new, nonexisting destination**. The recipient downloads directly from the original sender; each retry resumes from the owned incomplete file. SHA-256 must match before that incomplete file is renamed into the chosen destination.
+6. Decline/cancel/expiry releases the sender reference and removes only tracked incomplete recipient files when the worker is running. The original, completed downloads and event records remain. Export audit CSV to a new filename when needed.
 
-Existing v0.1 enrollment profiles remain compatible; all peers need v0.2 for chat. No centralized server/account required. One profile per Windows account; shared-PC multi-profile and Windows Hello are future work.
+Large files are streamed in 16 MiB bounded segments with no fixed individual file-size cap. Disk space, path length, connectivity, the preview deadline and recipient consent constrain actual transfers. Zero-length files are supported. If the original changes or is removed, resend it. A peer cannot download another recipient's offer.
 
-## Architecture
+Read [product requirements](docs/PRODUCT.md), [security boundaries](docs/SECURITY.md), and [manual tests](docs/TESTING.md). Shared directories, short-code setup, signed installer, admin audit dashboard and production security review are future work.
 
-Encrypted and office-certified UDP presence, direct mutually authenticated TLS over TCP, local encrypted history and outbox with atomic replacement. See [requirements](docs/PRODUCT.md), [security boundaries](docs/SECURITY.md) and [test plan](docs/TESTING.md).
-
-License: Mozilla Public License 2.0. Source: https://github.com/geeameal/OfficeLink.
+License: MPL-2.0. Source: https://github.com/geeameal/OfficeLink.

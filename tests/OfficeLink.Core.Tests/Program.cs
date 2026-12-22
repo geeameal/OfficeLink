@@ -84,3 +84,104 @@ try
     Reject(()=>{using var wrong=new ChatStore(aPath,adminId,"wrong-passphrase");},"Chat vault rejects wrong password");
 }
 finally { Directory.Delete(rootDir,true); }
+
+var transferDir=Path.Combine(Path.GetTempPath(),"OfficeLink-file-tests-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(transferDir);
+try
+{
+    var source=Path.Combine(transferDir,"original.bin");
+    // More than one segment proves that the worker resumes at the existing partial length.
+    var original=RandomNumberGenerator.GetBytes((int)FileRules.Segment+137);
+    File.WriteAllBytes(source,original);
+    var meta=await FileRules.DescribeAsync(source,CancellationToken.None);
+    long fake=DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    var aPath=Path.Combine(transferDir,"sender.vault");
+    var mPath=Path.Combine(transferDir,"recipient.vault");
+    using var senderStore=new TransferStore(aPath,adminId,"test-only-passphrase",()=>fake);
+    using var receiverStore=new TransferStore(mPath,memberId,"test-only-passphrase",()=>fake);
+    using var aCert=ChatProtocol.CreateTlsCertificate(admin);
+    using var mCert=ChatProtocol.CreateTlsCertificate(member);
+    using var listener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+    listener.Start();var port=((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    async Task Exchange(Profile clientProfile,System.Security.Cryptography.X509Certificates.X509Certificate2 clientCert,
+        Profile hostProfile,System.Security.Cryptography.X509Certificates.X509Certificate2 hostCert,
+        TransferStore hostStore,Func<CancellationToken,Task> action)
+    {
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var server=Task.Run(async()=>{
+            using var tcp=await listener.AcceptTcpClientAsync(timeout.Token);
+            await FileTransport.ReceiveAsync(hostProfile,hostCert,tcp,hostStore,null,timeout.Token);
+        });
+        await Task.WhenAll(server,action(timeout.Token));
+    }
+    senderStore.Offer(source,[memberId,thirdId],meta.Bytes,meta.Hash,meta.Modified);
+    var offered=senderStore.Snapshot().Items.Single(i=>i.Offer.Recipient==memberId);
+    var offer=senderStore.Snapshot().Outbox.Single(p=>p.Peer==memberId);
+    Assert(senderStore.Snapshot().Items.Count==2,"Group file offers are recipient-specific");
+    await Exchange(admin,aCert,member,mCert,receiverStore,ct=>FileTransport.ControlAsync(admin,aCert,System.Net.IPAddress.Loopback,port,offer,ct));
+    senderStore.Confirm(offer);
+    Assert(receiverStore.Get(offered.Offer.Id).Status=="Offered","Metadata delivered over authenticated TLS");
+    Assert(!receiverStore.Receive(adminId,offer.Control),"Duplicate file event deduplicated");
+    Assert(receiverStore.Get(offered.Offer.Id).Deadline==null,"Unseen offer has no 24-hour deadline");
+    fake+=120;
+    receiverStore.View(offered.Offer.Id);
+    Assert(receiverStore.Get(offered.Offer.Id).Deadline==fake+FileRules.SeenTtl,"Viewing begins 24-hour deadline");
+    var seenEvent=receiverStore.Snapshot().Outbox.Single();
+    Reject(()=>senderStore.Receive(thirdId,seenEvent.Control),"Unauthorized peer cannot control another recipient's transfer");
+    await Exchange(member,mCert,admin,aCert,senderStore,ct=>FileTransport.ControlAsync(member,mCert,System.Net.IPAddress.Loopback,port,seenEvent,ct));
+    receiverStore.Confirm(seenEvent);
+    var destination=Path.Combine(transferDir,"received.bin");
+    File.WriteAllText(destination,"existing");
+    try{receiverStore.Accept(offered.Offer.Id,destination);throw new Exception("FAILED: existing file overwritten");}catch(IOException){}
+    Assert(File.ReadAllText(destination)=="existing","Existing destination protected");
+    File.Delete(destination);
+    receiverStore.Accept(offered.Offer.Id,destination);
+    var accepted=receiverStore.Snapshot().Outbox.Single();
+    await Exchange(member,mCert,admin,aCert,senderStore,ct=>FileTransport.ControlAsync(member,mCert,System.Net.IPAddress.Loopback,port,accepted,ct));
+    receiverStore.Confirm(accepted);
+    await Exchange(member,mCert,admin,aCert,senderStore,ct=>FileTransport.PullAsync(member,mCert,System.Net.IPAddress.Loopback,port,receiverStore,receiverStore.Get(offered.Offer.Id),ct));
+    var partial=FileRules.Partial(receiverStore.Get(offered.Offer.Id));
+    Assert(File.Exists(partial)&&new FileInfo(partial).Length==FileRules.Segment&&!File.Exists(destination),"First segment staged, no completed file before verification");
+    // Reopen the encrypted store while a partial exists; resume uses the durable offset.
+    using(var reopened=new TransferStore(mPath,memberId,"test-only-passphrase",()=>fake))
+    {
+        Assert(reopened.Get(offered.Offer.Id).OwnsPartial,"Partial ownership persists");
+    }
+    await Exchange(member,mCert,admin,aCert,senderStore,ct=>FileTransport.PullAsync(member,mCert,System.Net.IPAddress.Loopback,port,receiverStore,receiverStore.Get(offered.Offer.Id),ct));
+    Assert(File.Exists(destination)&&File.ReadAllBytes(destination).SequenceEqual(original)&&!File.Exists(partial),"Resumed segment verified and promoted without overwrite");
+    var completed=receiverStore.Snapshot().Outbox.Single();
+    await Exchange(member,mCert,admin,aCert,senderStore,ct=>FileTransport.ControlAsync(member,mCert,System.Net.IPAddress.Loopback,port,completed,ct));
+    receiverStore.Confirm(completed);
+    Assert(senderStore.Get(offered.Offer.Id).Status=="Completed"&&senderStore.Get(offered.Offer.Id).Source==null,"Sender releases source reference after verified receipt");
+    Assert(File.Exists(source)&&File.Exists(destination),"Original and complete recipient file preserved");
+    // A distinct accepted attachment expires with an owned incomplete file.
+    senderStore.Offer(source,[memberId],meta.Bytes,meta.Hash,meta.Modified);
+    var extra=senderStore.Snapshot().Outbox.Last(p=>p.Peer==memberId);
+    receiverStore.Receive(adminId,extra.Control);
+    receiverStore.View(extra.Control.TransferId);
+    var expPath=Path.Combine(transferDir,"expired.bin");
+    receiverStore.Accept(extra.Control.TransferId,expPath);
+    var exp=receiverStore.Get(extra.Control.TransferId);
+    var expPart=FileRules.Partial(exp);
+    File.WriteAllText(expPart,"partial");receiverStore.OwnPartial(exp.Offer.Id);
+    fake+=FileRules.SeenTtl+1;
+    receiverStore.Expire();receiverStore.Cleanup();
+    Assert(receiverStore.Get(exp.Offer.Id).Status=="Expired"&&!File.Exists(expPart),"Expired managed partial cleaned");
+    Assert(receiverStore.Snapshot().Events.Any(x=>x.Transfer==exp.Offer.Id&&x.Action=="Managed partial deleted"),"Cleanup audit retained");
+    Assert(File.Exists(source)&&File.Exists(destination),"Expiry does not delete original or completed download");
+    var declinedOffer=senderStore.Snapshot().Outbox.First(p=>p.Peer==thirdId);
+    using(var thirdStore=new TransferStore(Path.Combine(transferDir,"third.vault"),thirdId,"test-only-passphrase",()=>fake))
+    {
+        thirdStore.Receive(adminId,declinedOffer.Control);
+        thirdStore.Cancel(declinedOffer.Control.TransferId);
+        var decline=thirdStore.Snapshot().Outbox.Last();
+        senderStore.Receive(thirdId,decline.Control);
+        Assert(senderStore.Get(decline.Control.TransferId).Status=="Declined","Recipient decline clears only own offer");
+    }
+    fake+=FileRules.UnseenTtl;
+    senderStore.Expire();
+    Assert(senderStore.Snapshot().Items.All(i=>FileRules.Terminal(i.Status))&&File.Exists(source),"Unseen offers expire without deleting originals");
+    using var restored=new TransferStore(aPath,adminId,"test-only-passphrase",()=>fake);
+    Assert(restored.Snapshot().Events.Any(e=>e.Action=="Recipient reported verified download"),"Audit history survives restart");
+}
+finally{Directory.Delete(transferDir,true);}

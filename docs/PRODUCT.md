@@ -27,3 +27,6 @@ Offline delivery cannot progress until both relevant peers are reachable, unless
 
 ## v0.2 implementation note
 Native messenger, fixed-roster group fanout, local encrypted history/outbox, per-recipient acknowledgements/read state and basic session locking implemented for development preview. Uses encrypted JSON snapshots with a preview size cap; planned SQLite, signed audit receipts, enrollment codes and security hardening are separate milestones.
+
+## v0.3 implementation note
+File offers have distinct UUIDs per recipient. They use a separate file transfer centre; payload starts only on explicit acceptance. Resume uses bounded 16 MiB authenticated segments and the owned partial length. Receiver chooses a destination, no overwrite, verifies SHA-256, retains completed files. Local audit CSV records authenticated endpoints and timestamps. No arbitrary individual file cap; deadline and disk space apply. Shared directories and short-code enrollment remain separate milestones.

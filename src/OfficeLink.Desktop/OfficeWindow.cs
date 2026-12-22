@@ -27,6 +27,10 @@ internal sealed class OfficeWindow : Window
     TextBox? composer;
     TextBlock? chatTitle;
     Messenger? messenger;
+    TransferStore? transfers;
+    FileMessenger? fileMessenger;
+    Window? transferDialog;
+    bool hashing;
     ChatStore? chatStore;
     Guid[]? activeMembers;
     string listSignature="", timelineSignature="";
@@ -53,7 +57,7 @@ internal sealed class OfficeWindow : Window
     }
     public OfficeWindow()
     {
-        Title = "OfficeLink v0.2 · Messenger preview";
+        Title = "OfficeLink v0.3 · File sharing preview";
         Width = 1060; Height = 780; MinWidth = 760; MinHeight = 610;
         Background = new SolidColorBrush(Color.FromRgb(241, 245, 247));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -171,6 +175,8 @@ internal sealed class OfficeWindow : Window
             toolbar.Children.Add(b);
         }
         Tool("New group",NewGroup);
+        Tool("Attach files",ChooseFiles);
+        Tool("File transfers",ShowTransfers);
         Tool("Office fingerprint",()=>MessageBox.Show(this,Protocol.Fingerprint(a),"Verify office fingerprint"));
         if(profile.RootPrivate!=null) Tool("Approve member",ApproveScreen);
         Tool("Lock",RenderStart);
@@ -191,6 +197,9 @@ internal sealed class OfficeWindow : Window
         chat.RowDefinitions.Add(new RowDefinition { Height=new GridLength(350) });
         chat.RowDefinitions.Add(new RowDefinition { Height=GridLength.Auto });
         Grid.SetColumn(chat,1);layout.Children.Add(chat);
+        chat.AllowDrop=true;
+        chat.DragOver+=(_,e)=>{e.Effects=e.Data.GetDataPresent(DataFormats.FileDrop)&&activeMembers!=null?DragDropEffects.Copy:DragDropEffects.None;e.Handled=true;};
+        chat.Drop+=(_,e)=>{ if(e.Data.GetData(DataFormats.FileDrop) is string[] files && activeMembers!=null) _=OfferFiles(files);e.Handled=true;};
         chatTitle=new TextBlock { Text="Select a colleague to start chatting",FontWeight=FontWeights.SemiBold,FontSize=17,Foreground=ink,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8) };
         chat.Children.Add(chatTitle);
         timeline=new ListBox { Background=new SolidColorBrush(Color.FromRgb(241,245,247)),BorderThickness=new Thickness(0),HorizontalContentAlignment=HorizontalAlignment.Stretch };
@@ -213,6 +222,13 @@ internal sealed class OfficeWindow : Window
             chatStore=new ChatStore(Path.Combine(Path.GetDirectoryName(path)!,"chat-"+owner.ToString("N")+".olprofile"),owner,password!);
             discovery=new Discovery(profile);
             var session=generation;
+            transfers=new TransferStore(Path.Combine(Path.GetDirectoryName(path)!,"files-"+owner.ToString("N")+".olprofile"),owner,password!);
+            fileMessenger=new FileMessenger(profile,transfers,discovery.Snapshot,()=>
+                Dispatcher.BeginInvoke(new Action(()=>{
+                    if(session!=generation||transfers==null)return;
+                    try{System.Media.SystemSounds.Asterisk.Play();FlashWindow(new System.Windows.Interop.WindowInteropHelper(this).Handle,true);}catch{}
+                    Refresh();
+                })));
             messenger=new Messenger(profile,chatStore,discovery.Snapshot,(member,frame)=>
                 Dispatcher.BeginInvoke(new Action(()=>
                 {
@@ -231,6 +247,146 @@ internal sealed class OfficeWindow : Window
         timer=new DispatcherTimer { Interval=TimeSpan.FromSeconds(1) };
         timer.Tick+=(_,_)=>Refresh();
         timer.Start();Refresh();
+    }
+    void ChooseFiles()
+    {
+        if(activeMembers==null||transfers==null)throw new InvalidOperationException("Choose a colleague or group first.");
+        var picker=new OpenFileDialog { Title="Choose files to offer",Multiselect=true,CheckFileExists=true };
+        if(picker.ShowDialog(this)==true)_=OfferFiles(picker.FileNames);
+    }
+    async Task OfferFiles(string[] paths)
+    {
+        if(hashing||activeMembers==null||transfers==null||fileMessenger==null||chatStore==null)return;
+        var local=transfers;var engine=fileMessenger;var session=generation;var s=chatStore.Snapshot();
+        var recipients=activeMembers.Where(id=>id!=s.Owner).ToArray();
+        if(paths.Length==0||recipients.Length==0)return;
+        if(paths.Any(p=>!File.Exists(p))){MessageBox.Show(this,"Choose files, not directories.","OfficeLink");return;}
+        if(MessageBox.Show(this,"Offer "+paths.Length+" file(s) to "+recipients.Length+" colleague(s)? Only file metadata is sent until each recipient accepts. Original files are retained.","Confirm file offer",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+        hashing=true;Refresh();
+        try
+        {
+            foreach(var source in paths)
+            {
+                var identity=await Task.Run(()=>FileRules.DescribeAsync(source,engine.Token),engine.Token);
+                if(session!=generation||engine.Token.IsCancellationRequested)return;
+                local.Offer(source,recipients,identity.Bytes,identity.Hash,identity.Modified);
+            }
+            if(session==generation){MessageBox.Show(this,"File offers queued. Track acceptance and transfer progress in File transfers.","OfficeLink");}
+        }
+        catch(OperationCanceledException){}
+        catch(Exception e){if(session==generation)MessageBox.Show(this,e.Message,"OfficeLink file offer");}
+        finally{if(session==generation){hashing=false;Refresh();}}
+    }
+    static string Bytes(long n)=>n>=1073741824?n/1073741824d+" GB":n>=1048576?(n/1048576d).ToString("0.0")+" MB":n>=1024?(n/1024d).ToString("0.0")+" KB":n+" B";
+    static string Date(long n)=>DateTimeOffset.FromUnixTimeSeconds(n).ToLocalTime().ToString("MMM d, yyyy h:mm tt");
+    private record FileRow(Guid Id,string Text){public override string ToString()=>Text;}
+    void ShowTransfers()
+    {
+        if(transfers==null||chatStore==null)throw new InvalidOperationException("File service unavailable.");
+        var local=transfers;var session=generation;
+        var dialog=new Window { Title="File transfers & history",Owner=this,Width=900,Height=650,MinWidth=680,MinHeight=480,WindowStartupLocation=WindowStartupLocation.CenterOwner };
+        transferDialog=dialog;
+        var root=new DockPanel { Margin=new Thickness(18) };
+        var heading=new TextBlock { Text="File transfers",FontWeight=FontWeights.SemiBold,FontSize=24,Foreground=ink };
+        DockPanel.SetDock(heading,Dock.Top);root.Children.Add(heading);
+        var hint=new TextBlock { Text="Select a new offer to view its details and start the 24-hour countdown. Downloads are stored only after you accept. Unseen offers expire after 7 days.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,10),Foreground=mute };
+        DockPanel.SetDock(hint,Dock.Top);root.Children.Add(hint);
+        var actions=new WrapPanel { Margin=new Thickness(0,10,0,0) };
+        DockPanel.SetDock(actions,Dock.Bottom);root.Children.Add(actions);
+        var details=new TextBlock { Text="Select an offer.",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,8),Foreground=ink };
+        DockPanel.SetDock(details,Dock.Bottom);root.Children.Add(details);
+        var events=new ListBox { Height=145,Margin=new Thickness(0,8,0,8) };
+        DockPanel.SetDock(events,Dock.Bottom);root.Children.Add(events);
+        var rows=new ListBox { HorizontalContentAlignment=HorizontalAlignment.Stretch };
+        root.Children.Add(rows);dialog.Content=root;
+        string signature="";
+        bool updating=false;
+        Guid? selected=null;
+        string Who(Guid id)
+        {
+            var cs=chatStore!.Snapshot();return ContactName(cs,id);
+        }
+        void Update()
+        {
+            if(session!=generation||transfers==null||updating)return;
+            updating=true;
+            try
+            {
+                var s=local.Snapshot();
+                string RowText(TransferItem i)
+                {
+                    var name=!i.Outgoing&&i.SeenAt==null&&i.Status=="Offered"?"New file offer":i.Offer.Name;
+                    var direction=i.Outgoing?"To "+Who(i.Offer.Recipient):"From "+Who(i.Offer.Sender);
+                    return name+"    |    "+direction+"    |    "+Bytes(i.Offer.Bytes)+"    |    "+i.Status;
+                }
+                var items=s.Items.OrderByDescending(i=>i.Offer.Created).Select(i=>new FileRow(i.Offer.Id,RowText(i))).ToArray();
+                var sig=string.Join("|",items.Select(x=>x.Id+x.Text));
+                if(sig!=signature)
+                {
+                    signature=sig;rows.ItemsSource=items;
+                    if(selected.HasValue)rows.SelectedItem=items.FirstOrDefault(x=>x.Id==selected.Value);
+                }
+                if(selected.HasValue)
+                {
+                    var entry=s.Items.FirstOrDefault(i=>i.Offer.Id==selected.Value);
+                    if(entry!=null)
+                    {
+                        var progress="";
+                        if(entry.OwnsPartial&&entry.Destination!=null)
+                        {try{var part=FileRules.Partial(entry);if(File.Exists(part))progress=" · "+Bytes(new FileInfo(part).Length)+" received";}catch{}}
+                        details.Text=entry.Offer.Name+" · "+Bytes(entry.Offer.Bytes)+" · "+entry.Status+progress+
+                            "\nSent "+Date(entry.Offer.Created)+(FileRules.Terminal(entry.Status)?"":" · Expires "+Date(FileRules.Expiry(entry)))+
+                            (entry.Destination!=null?"\nDestination: "+entry.Destination:"")+
+                            (entry.Note!=null?"\n"+entry.Note:"")+(fileMessenger?.Error!=null?"\n"+fileMessenger.Error:"");
+                        events.ItemsSource=s.Events.Where(x=>x.Transfer==entry.Offer.Id).Select(x=>Date(x.At)+" · "+Who(x.Actor)+" · "+x.Action+(x.Detail==null?"":" · "+x.Detail)).ToArray();
+                    }
+                }
+            }
+            catch(Exception e){details.Text=e.Message;}finally{updating=false;}
+        }
+        rows.SelectionChanged+=(_,_)=>{
+            if(updating||rows.SelectedItem is not FileRow row)return;
+            selected=row.Id;
+            try{local.View(row.Id);}catch(Exception e){MessageBox.Show(dialog,e.Message,"OfficeLink");}
+            Update();
+        };
+        void Act(string label,Action action)
+        {
+            var b=new Button { Content=label,Padding=new Thickness(12,8,12,8),Margin=new Thickness(0,0,8,0) };
+            b.Click+=(_,_)=>{try{if(session==generation)action();Update();}catch(Exception e){MessageBox.Show(dialog,e.Message,"OfficeLink");}};
+            actions.Children.Add(b);
+        }
+        Act("Accept & choose destination",()=>{
+            if(selected==null)throw new InvalidOperationException("Select an inbound offer.");
+            var i=local.Get(selected.Value);
+            if(i.Outgoing||i.Status!="Seen")throw new InvalidOperationException("Only an unexpired, viewed incoming offer can be accepted.");
+            var picker=new SaveFileDialog { Title="Save received file as",FileName=i.Offer.Name,OverwritePrompt=true,AddExtension=false };
+            if(picker.ShowDialog(dialog)==true&&session==generation)local.Accept(i.Offer.Id,picker.FileName);
+        });
+        Act("Decline / cancel",()=>{
+            if(selected==null)throw new InvalidOperationException("Select a transfer.");
+            if(MessageBox.Show(dialog,"Cancel this transfer? Only OfficeLink-managed incomplete data will be cleared. Existing files are retained.","Confirm",MessageBoxButton.YesNo)==MessageBoxResult.Yes)local.Cancel(selected.Value);
+        });
+        Act("Export audit CSV",()=>{
+            var picker=new SaveFileDialog {Title="Export local transfer audit",FileName="OfficeLink-transfer-audit.csv",Filter="CSV files (*.csv)|*.csv",AddExtension=true};
+            if(picker.ShowDialog(dialog)!=true||session!=generation)return;
+            var s=local.Snapshot();
+            string Quote(string value){if(value.Length>0&&"=+-@".Contains(value[0]))value="'"+value;return "\""+value.Replace("\"","\"\"")+"\"";}
+            using var fs=new FileStream(picker.FileName,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+            using var writer=new StreamWriter(fs,new System.Text.UTF8Encoding(true));
+            writer.WriteLine("transfer_id,filename,bytes,sha256,sender_id,recipient_id,actor_id,action,event_utc,recorded_utc,detail");
+            foreach(var ev in s.Events)
+            {
+                var t=s.Items.First(i=>i.Offer.Id==ev.Transfer).Offer;
+                writer.WriteLine(string.Join(",",new[]{t.Id.ToString(),t.Name,t.Bytes.ToString(),t.Sha256,t.Sender.ToString(),t.Recipient.ToString(),ev.Actor.ToString(),ev.Action,
+                    DateTimeOffset.FromUnixTimeSeconds(ev.At).ToString("O"),DateTimeOffset.FromUnixTimeSeconds(ev.Recorded).ToString("O"),ev.Detail??""}.Select(Quote)));
+            }
+        });
+        Act("Close",()=>dialog.Close());
+        var refresh=new DispatcherTimer {Interval=TimeSpan.FromSeconds(1)};
+        refresh.Tick+=(_,_)=>Update();refresh.Start();
+        dialog.Closed+=(_,_)=>refresh.Stop();Update();dialog.ShowDialog();
+        transferDialog=null;Refresh();
     }
     void SendMessage()
     {
@@ -274,7 +430,9 @@ internal sealed class OfficeWindow : Window
                 chatStore.MarkRead(ChatProtocol.Conversation(activeMembers));
                 s=chatStore.Snapshot();
             }
-            status.Text=peers.Count+" online   ·   "+s.Outbox.Count+" queued   ·   "+(messenger?.Error??discovery.Error??"LAN connected");
+            var fileState=transfers?.Snapshot();
+            var fileUnread=fileState?.Items.Count(x=>!x.Outgoing&&x.Status=="Offered"&&x.SeenAt==null)??0;
+            status.Text=peers.Count+" online   ·   "+s.Outbox.Count+" messages queued   ·   "+fileUnread+" new file offers   ·   "+(hashing?"Preparing file checksum…":fileMessenger?.Error??messenger?.Error??discovery.Error??"LAN connected");
             var online=peers.Select(p=>p.Id).ToHashSet();
             var rosters=s.Contacts.Select(c=>ChatProtocol.Roster([s.Owner,c.Id])).Concat(s.Messages.Select(m=>m.Members)).ToList();
             if(activeMembers!=null) rosters.Add(activeMembers);
@@ -329,8 +487,8 @@ internal sealed class OfficeWindow : Window
                 }
                 if(timeline.Items.Count>0)timeline.ScrollIntoView(timeline.Items[timeline.Items.Count-1]);
             }
-            var unread=s.Messages.Count(m=>m.Sender!=s.Owner && !s.Read.Contains(m.Id));
-            Title=unread==0?"OfficeLink v0.2 · Messenger preview":"("+unread+") OfficeLink v0.2";
+            var unread=s.Messages.Count(m=>m.Sender!=s.Owner && !s.Read.Contains(m.Id))+fileUnread;
+            Title=unread==0?"OfficeLink v0.3 · File sharing preview":"("+unread+") OfficeLink v0.3";
         }
         catch(Exception e){status.Text="Local messenger issue: "+e.Message;}
     }
@@ -369,11 +527,15 @@ internal sealed class OfficeWindow : Window
     {
         generation++;
         if(groupDialog!=null && groupDialog.IsVisible)groupDialog.Close();
+        if(transferDialog!=null && transferDialog.IsVisible)transferDialog.Close();
+        hashing=false;
+        fileMessenger?.Dispose();fileMessenger=null;
+        transfers?.Dispose();transfers=null;
         timer?.Stop();timer=null;
         messenger?.Dispose();messenger=null;
         discovery?.Dispose();discovery=null;
         chatStore?.Dispose();chatStore=null;
         activeMembers=null;listSignature="";timelineSignature="";conversations=null;timeline=null;composer=null;chatTitle=null;
-        Title="OfficeLink v0.2 · Messenger preview";
+        Title="OfficeLink v0.3 · File sharing preview";
     }
 }
