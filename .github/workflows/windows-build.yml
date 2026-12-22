@@ -23,6 +23,6 @@ jobs:
           Copy-Item LICENSE,README.md,docs/SECURITY.md,docs/TESTING.md artifacts/OfficeLink/
       - uses: actions/upload-artifact@v4
         with:
-          name: OfficeLink-v0.3-Windows-x64-Development-Preview
+          name: OfficeLink-v0.4-Windows-x64-Development-Preview
           path: artifacts/OfficeLink/
           if-no-files-found: error

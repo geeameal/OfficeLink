@@ -30,3 +30,11 @@ Native messenger, fixed-roster group fanout, local encrypted history/outbox, per
 
 ## v0.3 implementation note
 File offers have distinct UUIDs per recipient. They use a separate file transfer centre; payload starts only on explicit acceptance. Resume uses bounded 16 MiB authenticated segments and the owned partial length. Receiver chooses a destination, no overwrite, verifies SHA-256, retains completed files. Local audit CSV records authenticated endpoints and timestamps. No arbitrary individual file cap; deadline and disk space apply. Shared directories and short-code enrollment remain separate milestones.
+
+## v0.4: read-only shared office folders
+
+- Each approved user may share an existing local directory under an office-facing label; default permissions are explicit selected members, with an optional all-approved-members policy.
+- Authenticating to the same office is necessary but not sufficient for selected-member shares. Catalogs and file requests are evaluated against the current owner-defined ACL.
+- Browse while the host is online/unlocked. Directory listing is metadata-only; download a copy explicitly to a new filename. No background copying or sync.
+- Owner can edit ACLs or stop sharing, independently of files and local encrypted audit events. The audit records directory views, download starts, bytes served and authenticated recipient-reported hash receipts. A receipt is a peer report, not proof of future retention.
+- No remote writes, deletion, replication, central audit, offline folder browsing or guaranteed transfer availability. Interrupted directory downloads restart; private file offers still support resume.

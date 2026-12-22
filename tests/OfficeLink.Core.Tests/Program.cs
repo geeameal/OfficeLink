@@ -185,3 +185,73 @@ try
     Assert(restored.Snapshot().Events.Any(e=>e.Action=="Recipient reported verified download"),"Audit history survives restart");
 }
 finally{Directory.Delete(transferDir,true);}
+
+var sharedDir=Path.Combine(Path.GetTempPath(),"OfficeLink-shares-"+Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(sharedDir);
+try
+{
+    var folder=Path.Combine(sharedDir,"originals");Directory.CreateDirectory(folder);
+    var nested=Path.Combine(folder,"Reports");Directory.CreateDirectory(nested);
+    var original=Path.Combine(nested,"sample.bin");
+    var data=RandomNumberGenerator.GetBytes(1024*1024+13);File.WriteAllBytes(original,data);
+    var vault=Path.Combine(sharedDir,"shares.vault");
+    using var shares=new ShareStore(vault,adminId,"test-only-passphrase");
+    var share=shares.Create("Reports",folder,[memberId],false);
+    Assert(shares.Catalog(memberId,0,out _).Single().Id==share,"Authorized shared folder catalog");
+    Assert(shares.Catalog(thirdId,0,out _).Length==0,"Hidden folder from unselected office member");
+    Assert(!shares.CanRead(share,thirdId),"Unauthorized direct request blocked");
+    var sh=shares.Authorize(share,memberId);
+    Assert(ShareRules.List(sh,[],0,out _).Single().Directory,"Directory contents visible");
+    Assert(ShareRules.Resolve(sh,["Reports","sample.bin"],false)==original,"Nested file resolution");
+    foreach(var invalid in new[]{"..",".","C:","CON.txt","a/b","a\\b","file."})
+        Assert(!ShareRules.ValidPart(invalid),"Reject unsafe path segment "+invalid);
+    try{ShareRules.Resolve(sh,[".."],true);throw new Exception("Traversal accepted");}catch(UnauthorizedAccessException){Assert(true,"Path traversal rejected");}
+    using var hostCert=ChatProtocol.CreateTlsCertificate(admin);
+    using var memberCert=ChatProtocol.CreateTlsCertificate(member);
+    using var thirdCert=ChatProtocol.CreateTlsCertificate(third);
+    var listener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+    listener.Start();
+    try
+    {
+        int port=((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var ct=timeout.Token;
+        async Task Serve()
+        {
+            using var tcp=await listener.AcceptTcpClientAsync(ct);
+            await SharedFolderTransport.ReceiveAsync(admin,hostCert,tcp,shares,ct);
+        }
+        async Task<ShareReply> Query(Profile who,System.Security.Cryptography.X509Certificates.X509Certificate2 cert,ShareRequest cmd)
+        {
+            var server=Serve();
+            try{return await SharedFolderTransport.QueryAsync(who,cert,System.Net.IPAddress.Loopback,port,adminId,cmd,ct);}
+            finally{await server;}
+        }
+        var catalog=await Query(member,memberCert,new("catalog"));
+        Assert(catalog.Shares!.Single().Id==share,"TLS shared folder catalog");
+        var deniedCatalog=await Query(third,thirdCert,new("catalog"));
+        Assert(deniedCatalog.Shares!.Length==0,"TLS non-ACL catalog hidden");
+        try{await Query(third,thirdCert,new("list",share,[]));throw new Exception("Unauthorized listing accepted");}
+        catch(IOException){Assert(true,"TLS unauthorized direct listing denied");}
+        var listing=await Query(member,memberCert,new("list",share,["Reports"]));
+        Assert(listing.Entries!.Single().Bytes==data.Length,"TLS nested file list");
+        try{await Query(member,memberCert,new("list",share,[".."]));throw new Exception("Traversal accepted over TLS");}
+        catch(IOException){Assert(true,"TLS traversal blocked");}
+        var destination=Path.Combine(sharedDir,"received.bin");
+        var worker=Serve();
+        await SharedFolderTransport.DownloadAsync(member,memberCert,System.Net.IPAddress.Loopback,port,adminId,share,["Reports","sample.bin"],destination,ct);
+        await worker;
+        Assert(File.ReadAllBytes(destination).SequenceEqual(data),"Direct TLS shared-folder download verified");
+        Assert(shares.Snapshot().Events.Any(x=>x.Actor==memberId&&x.Action=="Recipient reported verified download"),"Authenticated recipient receipt logged");
+        try{await SharedFolderTransport.DownloadAsync(member,memberCert,System.Net.IPAddress.Loopback,port,adminId,share,["Reports","sample.bin"],destination,ct);throw new Exception("Overwrite allowed");}
+        catch(IOException){Assert(true,"Existing destination protected");}
+        shares.Update(share,"Reports",[thirdId],false);
+        Assert(!shares.CanRead(share,memberId)&&shares.CanRead(share,thirdId),"Permission changes applied");
+        shares.Stop(share);
+        Assert(!shares.CanRead(share,thirdId)&&File.Exists(original)&&File.Exists(destination),"Stop sharing preserves original and downloaded copy");
+        using var reopened=new ShareStore(vault,adminId,"test-only-passphrase");
+        Assert(reopened.Snapshot().Events.Any(x=>x.Action=="Sharing stopped (originals retained)"),"Encrypted share audit persists");
+    }
+    finally{listener.Stop();}
+}
+finally{Directory.Delete(sharedDir,true);}

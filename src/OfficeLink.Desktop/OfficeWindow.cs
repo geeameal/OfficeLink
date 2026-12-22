@@ -10,7 +10,7 @@ using OfficeLink.Core;
 
 namespace OfficeLink.Desktop;
 
-internal sealed class OfficeWindow : Window
+internal sealed partial class OfficeWindow : Window
 {
     readonly string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OfficeLink", "preview.olprofile");
     readonly Brush ink = new SolidColorBrush(Color.FromRgb(27, 43, 57));
@@ -57,7 +57,7 @@ internal sealed class OfficeWindow : Window
     }
     public OfficeWindow()
     {
-        Title = "OfficeLink v0.3 · File sharing preview";
+        Title = "OfficeLink v0.4 · Shared folders preview";
         Width = 1060; Height = 780; MinWidth = 760; MinHeight = 610;
         Background = new SolidColorBrush(Color.FromRgb(241, 245, 247));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -177,6 +177,8 @@ internal sealed class OfficeWindow : Window
         Tool("New group",NewGroup);
         Tool("Attach files",ChooseFiles);
         Tool("File transfers",ShowTransfers);
+        Tool("My shared folders",ManageShares);
+        Tool("Browse office folders",BrowseShares);
         Tool("Office fingerprint",()=>MessageBox.Show(this,Protocol.Fingerprint(a),"Verify office fingerprint"));
         if(profile.RootPrivate!=null) Tool("Approve member",ApproveScreen);
         Tool("Lock",RenderStart);
@@ -221,6 +223,8 @@ internal sealed class OfficeWindow : Window
             var owner=Protocol.ReadMember(a).Id;
             chatStore=new ChatStore(Path.Combine(Path.GetDirectoryName(path)!,"chat-"+owner.ToString("N")+".olprofile"),owner,password!);
             discovery=new Discovery(profile);
+            shares=new ShareStore(Path.Combine(Path.GetDirectoryName(path)!,"shares-"+owner.ToString("N")+".olprofile"),owner,password!);
+            shareService=new SharedFolderService(profile,shares);
             var session=generation;
             transfers=new TransferStore(Path.Combine(Path.GetDirectoryName(path)!,"files-"+owner.ToString("N")+".olprofile"),owner,password!);
             fileMessenger=new FileMessenger(profile,transfers,discovery.Snapshot,()=>
@@ -488,7 +492,7 @@ internal sealed class OfficeWindow : Window
                 if(timeline.Items.Count>0)timeline.ScrollIntoView(timeline.Items[timeline.Items.Count-1]);
             }
             var unread=s.Messages.Count(m=>m.Sender!=s.Owner && !s.Read.Contains(m.Id))+fileUnread;
-            Title=unread==0?"OfficeLink v0.3 · File sharing preview":"("+unread+") OfficeLink v0.3";
+            Title=unread==0?"OfficeLink v0.4 · Shared folders preview":"("+unread+") OfficeLink v0.3";
         }
         catch(Exception e){status.Text="Local messenger issue: "+e.Message;}
     }
@@ -528,6 +532,9 @@ internal sealed class OfficeWindow : Window
         generation++;
         if(groupDialog!=null && groupDialog.IsVisible)groupDialog.Close();
         if(transferDialog!=null && transferDialog.IsVisible)transferDialog.Close();
+        if(shareDialog!=null && shareDialog.IsVisible)shareDialog.Close();
+        if(shareService!=null)shareService.Dispose();else shares?.Dispose();
+        shareService=null;shares=null;shareDialog=null;
         hashing=false;
         fileMessenger?.Dispose();fileMessenger=null;
         transfers?.Dispose();transfers=null;
@@ -536,6 +543,6 @@ internal sealed class OfficeWindow : Window
         discovery?.Dispose();discovery=null;
         chatStore?.Dispose();chatStore=null;
         activeMembers=null;listSignature="";timelineSignature="";conversations=null;timeline=null;composer=null;chatTitle=null;
-        Title="OfficeLink v0.3 · File sharing preview";
+        Title="OfficeLink v0.4 · Shared folders preview";
     }
 }
